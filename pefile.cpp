@@ -26,15 +26,6 @@
     #define echo3(x, y, z) ;
 #endif
 //==============================================================================
-PEFile::PEFile(const char* filePath) {
-    init();
-    loadFromFile(filePath);
-}
-//==============================================================================
-void PEFile::init() {
-    ZeroMemory(&newImports, sizeof(PE_IMPORT_DLL));
-}
-//==============================================================================
 bool PEFile::readFileData(const char* filePath) {
     // open the file for read
     HANDLE fileHandle = CreateFile(filePath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -44,7 +35,7 @@ bool PEFile::readFileData(const char* filePath) {
     }
 
     // get the file size
-    DWORD fileSize = GetFileSize(fileHandle, 0);
+    fileSize = GetFileSize(fileHandle, 0);
     if (fileSize == 0) {
         CloseHandle(fileHandle);
         echo3("File size is ZeR0! : [", filePath, "]");
@@ -52,7 +43,7 @@ bool PEFile::readFileData(const char* filePath) {
     }
 
     // allocate memory to read the pe file (note that we used VirtualAlloc not GlobalAlloc!)
-    peMemory = (char*)VirtualAlloc(nullptr, fileSize, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    peMemory = static_cast<char*>(VirtualAlloc(nullptr, fileSize, MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     if (peMemory == nullptr) {
         CloseHandle(fileHandle);
         echo("Couldn't allocate memory!");
@@ -126,8 +117,13 @@ bool PEFile::readHeaders() {
 //==============================================================================
 bool PEFile::readBody() {
     // read reserved data
-    DWORD reservedDataOffset = dosHeader.PEHeaderOffset + sizeof(PE_NT_HEADERS) + 
+    const DWORD reservedDataOffset = dosHeader.PEHeaderOffset + sizeof(PE_NT_HEADERS) + 
         peHeaders.FileHeader.NumberOfSections * sizeof(PE_SECTION_HEADER);
+
+    if (reservedDataOffset >= fileSize) {
+        echo("Invalid PE file - offset of the reserved data is larger than the size of the file!");
+        return false;
+	}
 
     reservedData.Offset = reservedDataOffset;
     reservedData.RawData = peMemory + reservedDataOffset;
@@ -155,15 +151,13 @@ bool PEFile::readImportTable() {
         return false;
     }
 
-    ZeroMemory(&importTable, sizeof(PE_IMPORT_DLL));
-
-    IMAGE_IMPORT_DESCRIPTOR* importDesc = (IMAGE_IMPORT_DESCRIPTOR*)(peMemory + tableOffset);
-    IMAGE_THUNK_DATA32* importThunk;
+    PIMAGE_IMPORT_DESCRIPTOR importDesc = reinterpret_cast<PIMAGE_IMPORT_DESCRIPTOR>(peMemory + tableOffset);
+    PIMAGE_THUNK_DATA32 importThunk;
     PE_IMPORT_DLL* importDll = &this->importTable;
     PE_IMPORT_FUNCTION* importFunction;
 
     while (true) {
-        importDll->DllName = (const char*)(peMemory + rvaToOffset(importDesc->Name));
+        importDll->DllName = peMemory + rvaToOffset(importDesc->Name);
         if (importDesc->OriginalFirstThunk > 0) {
             importThunk = (PIMAGE_THUNK_DATA32)(peMemory + rvaToOffset(importDesc->OriginalFirstThunk));
         } else {
@@ -171,31 +165,28 @@ bool PEFile::readImportTable() {
         }
 
         importDll->Functions = new PE_IMPORT_FUNCTION();
-        ZeroMemory(importDll->Functions, sizeof(PE_IMPORT_FUNCTION));
         importFunction = importDll->Functions;
         while (true) {
             if ((importThunk->u1.Ordinal & IMAGE_ORDINAL_FLAG32) == IMAGE_ORDINAL_FLAG32) {
                 importFunction->FunctionId = IMAGE_ORDINAL32(importThunk->u1.Ordinal);
             } else {
                 DWORD nameOffset = rvaToOffset(importThunk->u1.AddressOfData);
-                importFunction->FunctionName = (char*)(peMemory + nameOffset + 2);
+                importFunction->FunctionName = peMemory + nameOffset + 2;
             }
 
-            importThunk = (PIMAGE_THUNK_DATA32)((char*)importThunk + sizeof(IMAGE_THUNK_DATA32));
+            ++importThunk;
             if (importThunk->u1.AddressOfData == 0) {
                 break;
             }
             importFunction->Next = new PE_IMPORT_FUNCTION();
-            ZeroMemory(importFunction->Next, sizeof(PE_IMPORT_FUNCTION));
             importFunction = importFunction->Next;
         }
 
-        importDesc = (IMAGE_IMPORT_DESCRIPTOR*)((char*)importDesc + sizeof(IMAGE_IMPORT_DESCRIPTOR));
+        ++importDesc;
         if (importDesc->Name == 0) {
             break;
         }
         importDll->Next = new PE_IMPORT_DLL();
-        ZeroMemory(importDll->Next, sizeof(PE_IMPORT_DLL));
         importDll = importDll->Next;
     }
 
@@ -279,7 +270,7 @@ void PEFile::buildImportTable() {
 
     // we'll move the old dll list to the new import table, so we'll calc its size
     DWORD oldImportDllsSize = 0;
-    PE_IMPORT_DLL* importDll = &this->importTable;
+    const PE_IMPORT_DLL* importDll = &this->importTable;
     while (importDll != nullptr) {
         oldImportDllsSize += sizeof(IMAGE_IMPORT_DESCRIPTOR);
         importDll = importDll->Next;
@@ -294,8 +285,9 @@ void PEFile::buildImportTable() {
     CopyMemory(sections[index].RawData, peMemory + oldImportTableOffset, oldImportDllsSize);
 
     // copy new imports
-    char* newImportsData = buildNewImports(sectionTable[index].VirtualAddress + oldImportDllsSize);
+    const char* newImportsData = buildNewImports(sectionTable[index].VirtualAddress + oldImportDllsSize);
     CopyMemory(sections[index].RawData + oldImportDllsSize, newImportsData, newImportsSize);
+    delete[] newImportsData;
 
     peHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress = sectionTable[index].VirtualAddress;
     peHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size = sectionTable[index].SizeOfRawData;
@@ -308,8 +300,8 @@ char* PEFile::buildNewImports(DWORD baseRVA) {
 
     IMAGE_IMPORT_DESCRIPTOR importDesc;
     IMAGE_THUNK_DATA importThunk;
-    PE_IMPORT_DLL* importDll;
-    PE_IMPORT_FUNCTION* importFunction;
+    const PE_IMPORT_DLL* importDll;
+    const PE_IMPORT_FUNCTION* importFunction;
 
     DWORD sizeDlls = 0;
     DWORD sizeFunctions = 0;
@@ -360,8 +352,8 @@ char* PEFile::buildNewImports(DWORD baseRVA) {
 }
 //==============================================================================
 DWORD PEFile::calcNewImportsSize(DWORD &sizeDlls, DWORD &sizeFunctions, DWORD &sizeStrings) {
-    PE_IMPORT_DLL* importDll = &this->newImports;
-    PE_IMPORT_FUNCTION* importFunction;
+    const PE_IMPORT_DLL* importDll = &this->newImports;
+    const PE_IMPORT_FUNCTION* importFunction;
 
     // calc added imports size
     while (importDll != nullptr) {
@@ -412,7 +404,7 @@ int PEFile::addSection(const char* name, DWORD size, bool isExecutable) {
         newSectionHeader.Characteristics |= IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE;
     }
 
-    newSection.RawData = (char*)GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, sectionSize);
+    newSection.RawData = static_cast<char*>(GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, sectionSize));
     newSection.Size = sectionSize;
 
     peHeaders.FileHeader.NumberOfSections++;

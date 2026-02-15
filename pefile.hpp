@@ -38,6 +38,7 @@
 //==============================================================================
 #pragma once
 //==============================================================================
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 //==============================================================================
 #define MAX_SECTION_COUNT       64
@@ -69,7 +70,7 @@ struct PE_DOS_HEADER {
 #pragma pack(pop)
 struct PE_DOS_STUB {
     const char*   RawData;
-    DWORD   Size;
+    DWORD         Size;
 };
 struct PE_SECTION_DATA {
     DWORD   Offset;
@@ -77,14 +78,14 @@ struct PE_SECTION_DATA {
     DWORD   Size;
 };
 struct PE_IMPORT_FUNCTION {
-    const char*         FunctionName;
-    int                 FunctionId;
-    PE_IMPORT_FUNCTION* Next;
+    const char*         FunctionName = nullptr;
+    int                 FunctionId   = 0;
+    PE_IMPORT_FUNCTION* Next         = nullptr;
 };
 struct PE_IMPORT_DLL {
-    const char*               DllName;
-    PE_IMPORT_FUNCTION* Functions;
-    PE_IMPORT_DLL*  Next;
+    const char*         DllName      = nullptr;
+    PE_IMPORT_FUNCTION* Functions    = nullptr;
+    PE_IMPORT_DLL*      Next         = nullptr;
 };
 //==============================================================================
 typedef IMAGE_NT_HEADERS PE_NT_HEADERS;
@@ -101,8 +102,8 @@ public:
     PE_IMPORT_DLL       importTable;
     PE_IMPORT_DLL       newImports;
 
-    PEFile() { init(); }
-    PEFile(const char* filePath);
+    PEFile() = default;
+	explicit PEFile(const char* filePath) { loadFromFile(filePath); }
     ~PEFile() { unloadFile(); }
     bool                loadFromFile(const char* filePath);
     bool                loadFromMemory(char* memoryAddress);
@@ -112,23 +113,23 @@ public:
     void                commit();
 
 private:
+    DWORD               fileSize = 0;
     char*               peMemory = nullptr;
 
-    void                init();
     bool                readFileData(const char* filePath);
     bool                checkValidityMZ();
     bool                checkValidityPE();
     bool                readHeaders();
     bool                readBody();
     bool                readImportTable();
-    bool                writePadding(HANDLE fileHandle, long paddingSize);
+    static bool         writePadding(HANDLE fileHandle, long paddingSize);
     void                unloadFile();
 
     void                buildImportTable();
     char*               buildNewImports(DWORD baseRVA);
     DWORD               calcNewImportsSize(DWORD &sizeDlls, DWORD &sizeFunctions, DWORD &sizeStrings);
 
-    DWORD               alignNumber(DWORD number, DWORD alignment);
+    static DWORD        alignNumber(DWORD number, DWORD alignment);
     DWORD               rvaToOffset(DWORD rva);
     DWORD               offsetToRVA(DWORD offset);
 
